@@ -1,0 +1,33 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl", "linux-musl-arm64-openssl-1.1.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// SCAFFOLD ONLY — this is the single model the base project ships with, and it
+// carries no domain meaning. `prisma generate` hard-errors on a schema with zero
+// models ("You don't have any models defined in your schema.prisma"), which would
+// break `yarn build`, `yarn dev` and every CI build, so the scaffold needs one.
+//
+// A simple key/value table for service-level bookkeeping (bootstrap markers,
+// one-off flags). Drop it, or replace it with the first real model, once domain
+// models land — and generate the migration for that with:
+//   npx prisma migrate dev --name <migration_name>
+model ServiceMeta {
+  key       String   @id @db.VarChar(100)
+  value     Json?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("service_meta")
+}

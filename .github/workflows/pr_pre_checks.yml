@@ -1,0 +1,66 @@
+name: PR
+on:
+  pull_request:
+    branches:
+      - main
+      - develop
+env:
+  PORT: 3000  
+  HUSKY: 0
+  
+jobs:
+    check_jira_ticket_id:
+        name: Check JIRA ticket link
+        runs-on: ubuntu-latest
+        steps:
+          - name: Checking if Jira Issue Key is in Pull Request Title
+            uses: ryanvade/enforce-pr-title-style-action@v1
+    build:
+        name: Build Check
+        runs-on: ubuntu-latest
+        strategy:
+            matrix:
+                node-version: [24.x]
+        steps:
+            - uses: actions/checkout@v2
+            - name: Use Node.js ${{ matrix.node-version }}
+              uses: actions/setup-node@v4
+              with:
+                  node-version: ${{ matrix.node-version }}
+                  cache: 'yarn'
+            - name: Install Dependencies
+              run: yarn install --frozen-lockfile
+            - name: Generating Build
+              run: yarn build
+    lint:
+        name: Lint Check
+        runs-on: ubuntu-latest
+        strategy:
+            matrix:
+                node-version: [24.x]
+        steps:
+            - uses: actions/checkout@v2
+            - name: Use Node.js ${{ matrix.node-version }}
+              uses: actions/setup-node@v4
+              with:
+                  node-version: ${{ matrix.node-version }}
+                  cache: 'yarn'
+            - name: Install Dependencies
+              run: yarn install --frozen-lockfile
+            - name: Checking Lints
+              run: yarn lint-check
+    tests:
+        name: Unit Tests Check
+        runs-on: ubuntu-latest
+        strategy:
+            matrix:
+                node-version: [24.x]
+        steps:
+            - uses: actions/checkout@v2
+            - name: Use Node.js ${{ matrix.node-version }}
+              uses: actions/setup-node@v4
+              with:
+                  node-version: ${{ matrix.node-version }}
+                  cache: 'yarn'
+            - name: Running Tests
+              run: yarn && yarn test --coverage

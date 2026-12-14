@@ -1,0 +1,8 @@
+node_modules
+dist
+coverage
+.env
+*.mmdb
+.DS_Store
+*/.DS_Store
+/src/generated/prisma

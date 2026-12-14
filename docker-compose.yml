@@ -1,0 +1,35 @@
+version: "3.7"
+ 
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    container_name: mybitly-service
+    command: sh -c "npx prisma migrate deploy && yarn start"
+    restart: always
+    ports:
+      - "${PORT}:${PORT}"
+  postgres:
+    image: postgres:15
+    container_name: mybitly-db
+    restart: always
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+
+    ports:
+      - "${POSTGRES_PORT}:${POSTGRES_PORT}"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d ${DATABASE_URL}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:

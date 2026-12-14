@@ -1,0 +1,277 @@
+name: CI - Build and Push Docker Image
+run-name: CI - Build and Push (${{ inputs.environment }})
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+        description: 'Environment to build for (DEV, QA, PROD)'
+      image_tag:
+        required: false
+        type: string
+        description: 'Docker image tag (defaults to commit SHA)'
+    outputs:
+      image_name:
+        description: 'Full image name with tag'
+        value: ${{ jobs.build.outputs.image_name }}
+      image_tag:
+        description: 'Image tag used'
+        value: ${{ jobs.build.outputs.image_tag }}
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        description: 'Environment to build for'
+        required: true
+        options:
+          - DEV
+          - QA
+          - PROD
+      image_tag:
+        type: string
+        description: 'Docker image tag (leave empty to use commit SHA)'
+        required: false
+
+env:
+  HUSKY: 0
+
+jobs:
+  build:
+    name: Build and Push ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    # id-token: write is REQUIRED for WIF — google-github-actions/auth exchanges a
+    # GitHub OIDC token for a federated GCP token, and GitHub will not mint that
+    # token without this grant. A reusable workflow cannot exceed its caller's
+    # permission ceiling, so the callers grant id-token at top level too.
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      image_name: ${{ steps.set-output.outputs.image_name }}
+      image_tag: ${{ steps.set-output.outputs.image_tag }}
+    strategy:
+      matrix:
+        node-version: [24.x]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Get actual commit SHA
+        id: get-sha
+        run: |
+          # Get the actual commit SHA of the checked out code
+          ACTUAL_SHA=$(git rev-parse HEAD)
+          echo "ACTUAL_SHA=$ACTUAL_SHA" >> $GITHUB_ENV
+          echo "Checked out commit: $ACTUAL_SHA"
+          echo "Branch: ${{ github.ref }}"
+
+      - name: Set image tag
+        id: set-tag
+        run: |
+          # Store commit SHA for tagging (use actual SHA from checkout)
+          echo "COMMIT_SHA=${{ env.ACTUAL_SHA }}" >> $GITHUB_ENV
+
+          # Determine the primary tag based on branch and input
+          if [ -n "${{ inputs.image_tag }}" ]; then
+            # If image_tag is explicitly provided, use it
+            echo "IMAGE_TAG=${{ inputs.image_tag }}" >> $GITHUB_ENV
+          elif [ "${{ github.ref }}" == "refs/heads/main" ]; then
+            # Main branch uses 'latest'
+            echo "IMAGE_TAG=latest" >> $GITHUB_ENV
+          else
+            # All other branches use actual commit SHA from checkout
+            echo "IMAGE_TAG=${{ env.ACTUAL_SHA }}" >> $GITHUB_ENV
+          fi
+          echo "Branch: ${{ github.ref }}"
+          echo "Primary tag: ${{ env.IMAGE_TAG }}"
+          echo "Also tagging with commit SHA: ${{ env.ACTUAL_SHA }}"
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'yarn'
+
+      - name: Clean Yarn cache
+        run: yarn cache clean
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Set environment variables (DEV)
+        if: ${{ inputs.environment == 'DEV' }}
+        run: |
+          echo "PROJECT_ID=YOUR_GCP_PROJECT_DEV" >> $GITHUB_ENV
+          echo "REPO_NAME=mybitly-docker-registry" >> $GITHUB_ENV
+          echo "REGION=asia-south1" >> $GITHUB_ENV
+
+      - name: Set environment variables (QA)
+        if: ${{ inputs.environment == 'QA' }}
+        run: |
+          echo "PROJECT_ID=YOUR_GCP_PROJECT_QA" >> $GITHUB_ENV
+          echo "REPO_NAME=mybitly-docker-registry" >> $GITHUB_ENV
+          echo "REGION=asia-south1" >> $GITHUB_ENV
+
+      - name: Set environment variables (PROD)
+        if: ${{ inputs.environment == 'PROD' }}
+        run: |
+          echo "PROJECT_ID=YOUR_GCP_PROJECT_PROD" >> $GITHUB_ENV
+          echo "REPO_NAME=mybitly-docker-registry" >> $GITHUB_ENV
+          echo "REGION=asia-south1" >> $GITHUB_ENV
+
+      # --- Auth: new keyless WIF flow (only when the env has WIF_PROVIDER set) ---
+      # Set WIF_PROVIDER + WIF_SERVICE_ACCOUNT as environment *variables* (not
+      # secrets) to move an environment onto WIF. Leave them unset and every step
+      # below falls through to the old JSON-key path, unchanged.
+      - name: Authenticate to Google Cloud (WIF)
+        if: ${{ vars.WIF_PROVIDER != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+
+      # --- Auth: old key flow (unchanged; used until this env moves to WIF) ---
+      - name: Setup gcloud CLI (DEV)
+        if: ${{ inputs.environment == 'DEV' && vars.WIF_PROVIDER == '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.MYBITLY_CI_CD_CREDENTIALS_JSON_DEV }}
+
+      # - name: Setup gcloud CLI (QA)
+      #   if: ${{ inputs.environment == 'QA' && vars.WIF_PROVIDER == '' }}
+      #   uses: google-github-actions/auth@v2
+      #   with:
+      #     credentials_json: ${{ secrets.ENDO_FLEX_TEAM_CI_CD_CREDENTIALS_JSON_QA }}
+
+      - name: Setup gcloud CLI (PROD)
+        if: ${{ inputs.environment == 'PROD' && vars.WIF_PROVIDER == '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_MYBITLY_SERVICE_PROD_SA_KEY }}
+
+      # setup-gcloud must precede configure-docker — the latter shells out to
+      # gcloud. It only worked before because ubuntu-latest ships gcloud preinstalled.
+      - name: Setup Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev
+
+      # Old flow only: explicit registry login with the JSON key. The WIF flow relies
+      # on the ADC-backed credential helper installed by configure-docker above, so
+      # this step is skipped entirely once the env is on WIF.
+      - name: Login to Google Artifact Registry (DEV)
+        if: ${{ inputs.environment == 'DEV' && vars.WIF_PROVIDER == '' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGION }}-docker.pkg.dev
+          username: _json_key
+          password: ${{ secrets.MYBITLY_CI_CD_CREDENTIALS_JSON_DEV }}
+
+      # - name: Login to Google Artifact Registry (QA)
+      #   if: ${{ inputs.environment == 'QA' && vars.WIF_PROVIDER == '' }}
+      #   uses: docker/login-action@v3
+      #   with:
+      #     registry: ${{ env.REGION }}-docker.pkg.dev
+      #     username: _json_key
+      #     password: ${{ secrets.ENDO_FLEX_TEAM_CI_CD_CREDENTIALS_JSON_QA }}
+
+      - name: Login to Google Artifact Registry (PROD)
+        if: ${{ inputs.environment == 'PROD' && vars.WIF_PROVIDER == '' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGION }}-docker.pkg.dev
+          username: _json_key
+          password: ${{ secrets.GCP_MYBITLY_SERVICE_PROD_SA_KEY }}
+
+      - name: Ensure Artifact Registry repository exists
+        run: |
+          # Create rather than fail: loop_artifactregistry_creator is unconditional on
+          # the CI SA (a create cannot be tag-conditioned — the resource has no tags
+          # yet), so the pipeline can self-heal a missing registry.
+          if ! gcloud artifacts repositories describe ${{ env.REPO_NAME }} \
+            --location=${{ env.REGION }} \
+            --project=${{ env.PROJECT_ID }} 2>/dev/null; then
+            echo "Creating Artifact Registry repository ${{ env.REPO_NAME }}..."
+            gcloud artifacts repositories create ${{ env.REPO_NAME }} \
+              --repository-format=docker \
+              --location=${{ env.REGION }} \
+              --project=${{ env.PROJECT_ID }} \
+              --description="mybitly Docker images for ${{ inputs.environment }}"
+          else
+            echo "Repository already exists"
+          fi
+
+      - name: Bind team tag to Artifact Registry repo (IAM access-control)
+        if: ${{ vars.WIF_PROVIDER != '' }}
+        # The CI SA's loop_artifactregistry_writer role is conditional on the org tag
+        # YOUR_ORG_ID/team/YOUR_TEAM being bound to the repository. Without the
+        # binding, `docker push` fails with
+        # 'artifactregistry.repositories.uploadArtifacts denied'. Bind it here
+        # (idempotent list-then-create) before the push. Requires loop_tag_binder,
+        # which is unconditional on the CI SA. New flow only — the old flow pushes
+        # with an admin key that isn't tag-gated.
+        run: |
+          set -euo pipefail
+          RESOURCE="//artifactregistry.googleapis.com/projects/${{ env.PROJECT_ID }}/locations/${{ env.REGION }}/repositories/${{ env.REPO_NAME }}"
+          TAG_VALUE="YOUR_ORG_ID/team/YOUR_TEAM"
+          # List using tagValueNamespacedName so the value is the namespaced form
+          # (YOUR_ORG_ID/team/YOUR_TEAM) that --tag-value uses. `value(tagValue)`
+          # returns the numeric tagValues/<id> form instead, which never matches
+          # TAG_VALUE and makes the check always fall through to create → ALREADY_EXISTS.
+          EXISTING=$(gcloud resource-manager tags bindings list \
+            --parent="$RESOURCE" --location="${{ env.REGION }}" \
+            --format="value(tagValueNamespacedName)" 2>/dev/null || true)
+          if echo "$EXISTING" | grep -qx "$TAG_VALUE"; then
+            echo "Tag $TAG_VALUE already bound to $RESOURCE — skipping."
+          else
+            echo "Binding $TAG_VALUE to $RESOURCE"
+            # Treat ALREADY_EXISTS as success: reuse an existing binding rather than failing.
+            if ! OUT=$(gcloud resource-manager tags bindings create \
+                --tag-value="$TAG_VALUE" --parent="$RESOURCE" \
+                --location="${{ env.REGION }}" --quiet 2>&1); then
+              if echo "$OUT" | grep -q "ALREADY_EXISTS"; then
+                echo "Tag $TAG_VALUE already bound to $RESOURCE — reusing existing binding."
+              else
+                echo "$OUT" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+      - name: Build and push Docker image
+        run: |
+          IMAGE_NAME_PRIMARY=${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/mybitly:${{ env.IMAGE_TAG }}
+          IMAGE_NAME_SHA=${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/mybitly:${{ env.COMMIT_SHA }}
+
+          echo "Building image with tags:"
+          echo "  - $IMAGE_NAME_PRIMARY (primary deployment tag)"
+          echo "  - $IMAGE_NAME_SHA (commit SHA for rollback)"
+
+          docker build -t $IMAGE_NAME_PRIMARY -t $IMAGE_NAME_SHA .
+
+          echo "Pushing images..."
+          docker push $IMAGE_NAME_PRIMARY
+          docker push $IMAGE_NAME_SHA
+
+          echo "BUILD_IMAGE_NAME=$IMAGE_NAME_PRIMARY" >> $GITHUB_ENV
+
+      - name: Set output
+        id: set-output
+        run: |
+          echo "image_name=${{ env.BUILD_IMAGE_NAME }}" >> $GITHUB_OUTPUT
+          echo "image_tag=${{ env.IMAGE_TAG }}" >> $GITHUB_OUTPUT
+
+      - name: Build successful
+        run: |
+          echo "✅ Successfully built and pushed Docker image"
+          echo "Environment: ${{ inputs.environment }}"
+          echo "Project: ${{ env.PROJECT_ID }}"
+          echo "Image Tag: ${{ env.IMAGE_TAG }}"
+          echo "Image: ${{ env.BUILD_IMAGE_NAME }}"

@@ -1,0 +1,338 @@
+name: CD - Deploy to Cloud Run
+run-name: CD - Deploy (${{ inputs.environment }})
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+        description: 'Environment to deploy to (DEV, QA, PROD)'
+      image_tag:
+        required: false
+        type: string
+        default: 'latest'
+        description: 'Docker image tag to deploy (defaults to latest)'
+      run_migrations:
+        required: false
+        type: boolean
+        default: false
+        description: 'Run database migrations before deployment'
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        description: 'Environment to deploy to'
+        required: true
+        options:
+          - DEV
+          - QA
+          - PROD
+      image_tag:
+        type: string
+        description: 'Docker image tag to deploy (leave empty for "latest", or enter commit SHA for rollback)'
+        required: false
+        default: 'latest'
+      run_migrations:
+        type: boolean
+        description: 'Run database migrations before deployment'
+        required: false
+        default: false
+
+env:
+  HUSKY: 0
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    # id-token: write is REQUIRED for WIF — see the note in ci_build_push.yml.
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      matrix:
+        node-version: [24.x]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        if: ${{ inputs.run_migrations }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'yarn'
+
+      - name: Clean Yarn cache
+        if: ${{ inputs.run_migrations }}
+        run: yarn cache clean
+
+      - name: Install dependencies
+        if: ${{ inputs.run_migrations }}
+        run: yarn install --frozen-lockfile
+
+      # --- Auth runs before the Cloud SQL proxy: the WIF proxy path below reads the
+      # ADC that auth@v2 writes. The old mattes/ action takes its key inline, so it
+      # never needed ADC — which is why auth used to sit further down the file. ---
+
+      # --- Auth: new keyless WIF flow (only when the env has WIF_PROVIDER set) ---
+      - name: Authenticate to Google Cloud (WIF)
+        if: ${{ vars.WIF_PROVIDER != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+
+      # --- Auth: old key flow (unchanged; used until this env moves to WIF) ---
+      - name: Setup gcloud CLI (DEV)
+        if: ${{ inputs.environment == 'DEV' && vars.WIF_PROVIDER == '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.MYBITLY_CI_CD_CREDENTIALS_JSON_DEV }}
+
+      # - name: Setup gcloud CLI (QA)
+      #   if: ${{ inputs.environment == 'QA' && vars.WIF_PROVIDER == '' }}
+      #   uses: google-github-actions/auth@v2
+      #   with:
+      #     credentials_json: ${{ secrets.ENDO_FLEX_TEAM_CI_CD_CREDENTIALS_JSON_QA }}
+
+      - name: Setup gcloud CLI (PROD)
+        if: ${{ inputs.environment == 'PROD' && vars.WIF_PROVIDER == '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_MYBITLY_SERVICE_PROD_SA_KEY }}
+
+      - name: Setup Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      # --- Proxy: new binary-on-ADC flow (WIF only) ---
+      - name: Start Cloud SQL Auth Proxy (binary, ADC)
+        if: ${{ inputs.run_migrations && vars.WIF_PROVIDER != '' }}
+        run: |
+          # Keyless: the proxy uses the ADC that auth@v2 set up (GOOGLE_APPLICATION_CREDENTIALS),
+          # so no --credentials-file / key is needed. SQL_INSTANCE is a GitHub environment
+          # variable, e.g. YOUR_GCP_PROJECT_DEV:asia-south1:YOUR_SQL_INSTANCE_DEV
+          wget -q https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.14.2/cloud-sql-proxy.linux.amd64 \
+            -O /usr/local/bin/cloud-sql-proxy
+          chmod +x /usr/local/bin/cloud-sql-proxy
+
+          cloud-sql-proxy --port 5432 "${{ vars.SQL_INSTANCE }}" &
+
+          # Wait for the proxy to accept connections before migrations run.
+          for i in $(seq 1 30); do
+            (exec 3<>/dev/tcp/127.0.0.1/5432) 2>/dev/null && { echo "proxy ready"; break; }
+            sleep 1
+          done
+
+      # --- Proxy: old mattes/ key flow (unchanged; used until this env moves to WIF) ---
+      - name: Connect to GCP Cloud SQL Proxy (DEV)
+        if: ${{ inputs.environment == 'DEV' && inputs.run_migrations && vars.WIF_PROVIDER == '' }}
+        uses: mattes/gce-cloudsql-proxy-action@v1
+        with:
+          creds: ${{ secrets.MYBITLY_CI_CD_CREDENTIALS_JSON_DEV }}
+          instance: YOUR_GCP_PROJECT_DEV:asia-south1:YOUR_SQL_INSTANCE_DEV
+          port: 5432
+
+      # - name: Connect to GCP Cloud SQL Proxy (QA)
+      #   if: ${{ inputs.environment == 'QA' && inputs.run_migrations && vars.WIF_PROVIDER == '' }}
+      #   uses: mattes/gce-cloudsql-proxy-action@v1
+      #   with:
+      #     creds: ${{ secrets.ENDO_FLEX_TEAM_CI_CD_CREDENTIALS_JSON_QA }}
+      #     instance: YOUR_GCP_PROJECT_QA:asia-south1:YOUR_SQL_INSTANCE_QA
+      #     port: 5432
+
+      - name: Connect to GCP Cloud SQL Proxy (PROD)
+        if: ${{ inputs.environment == 'PROD' && inputs.run_migrations && vars.WIF_PROVIDER == '' }}
+        uses: mattes/gce-cloudsql-proxy-action@v1
+        with:
+          creds: ${{ secrets.GCP_MYBITLY_SERVICE_PROD_SA_KEY }}
+          instance: YOUR_GCP_PROJECT_PROD:asia-south1:YOUR_SQL_INSTANCE_PROD
+          port: 5432
+
+      - name: Run database migrations (DEV)
+        if: ${{ inputs.environment == 'DEV' && inputs.run_migrations }}
+        run: yarn migrate:deploy
+        env:
+          DATABASE_URL: ${{ secrets.DEV_DB_PRIVATE_URL }}
+
+      # - name: Run database migrations (QA)
+      #   if: ${{ inputs.environment == 'QA' && inputs.run_migrations }}
+      #   run: yarn migrate:deploy
+      #   env:
+      #     DATABASE_URL: ${{ secrets.QA_DB_PRIVATE_URL }}
+
+      - name: Run database migrations (PROD)
+        if: ${{ inputs.environment == 'PROD' && inputs.run_migrations }}
+        run: yarn migrate:deploy
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DB_PRIVATE_URL }}
+
+      - name: Set environment variables (DEV)
+        if: ${{ inputs.environment == 'DEV' }}
+        run: |
+          echo "PROJECT_ID=YOUR_GCP_PROJECT_DEV" >> $GITHUB_ENV
+          echo "REPO_NAME=mybitly-docker-registry" >> $GITHUB_ENV
+          echo "REGION=asia-south1" >> $GITHUB_ENV
+          echo "SERVICE=mybitly" >> $GITHUB_ENV
+          echo "ENV_FILE=env.dev.json" >> $GITHUB_ENV
+          echo "SECRETS_FILE=secrets.dev.json" >> $GITHUB_ENV
+
+      - name: Set environment variables (QA)
+        if: ${{ inputs.environment == 'QA' }}
+        run: |
+          echo "PROJECT_ID=YOUR_GCP_PROJECT_QA" >> $GITHUB_ENV
+          echo "REPO_NAME=mybitly-docker-registry" >> $GITHUB_ENV
+          echo "REGION=asia-south1" >> $GITHUB_ENV
+          echo "SERVICE=mybitly-qa" >> $GITHUB_ENV
+          echo "ENV_FILE=env.qa.json" >> $GITHUB_ENV
+          echo "SECRETS_FILE=secrets.qa.json" >> $GITHUB_ENV
+
+      - name: Set environment variables (PROD)
+        if: ${{ inputs.environment == 'PROD' }}
+        run: |
+          echo "PROJECT_ID=YOUR_GCP_PROJECT_PROD" >> $GITHUB_ENV
+          echo "REPO_NAME=mybitly-docker-registry" >> $GITHUB_ENV
+          echo "REGION=asia-south1" >> $GITHUB_ENV
+          echo "SERVICE=mybitly" >> $GITHUB_ENV
+          echo "ENV_FILE=env.prod.json" >> $GITHUB_ENV
+          echo "SECRETS_FILE=secrets.prod.json" >> $GITHUB_ENV
+
+      - name: Build secrets flags from JSON
+        id: build-secrets
+        run: |
+          # Reads secrets.*.json and converts to Cloud Run --set-secrets format
+          # Input:  {"secrets": [{"env_var": "KEY", "secret_name": "secret", "version": "latest"}]}
+          # Output: KEY=secret:latest,KEY2=secret2:latest
+
+          SECRETS_LIST=""
+
+          # Loop through each secret in the JSON array
+          for row in $(jq -c '.secrets[]' ${{ env.SECRETS_FILE }}); do
+            # Extract env_var, secret_name, and version from each JSON object
+            ENV_VAR=$(echo $row | jq -r '.env_var')
+            SECRET_NAME=$(echo $row | jq -r '.secret_name')
+            VERSION=$(echo $row | jq -r '.version')
+
+            # Build comma-separated list: ENV_VAR=SECRET_NAME:VERSION
+            if [ -z "$SECRETS_LIST" ]; then
+              SECRETS_LIST="${ENV_VAR}=${SECRET_NAME}:${VERSION}"
+            else
+              SECRETS_LIST="${SECRETS_LIST},${ENV_VAR}=${SECRET_NAME}:${VERSION}"
+            fi
+          done
+
+          # Make the list available to subsequent steps
+          echo "secrets_list=$SECRETS_LIST" >> $GITHUB_OUTPUT
+
+          echo "Generated secrets list:"
+          echo "$SECRETS_LIST"
+
+      - name: Deploy to Cloud Run
+        run: |
+          IMAGE_NAME=${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/mybitly:${{ inputs.image_tag }}
+
+          echo "==========================================="
+          echo "Deploying to Cloud Run - ${{ inputs.environment }}"
+          echo "==========================================="
+          echo "Environment: ${{ inputs.environment }}"
+          echo "Service: ${{ env.SERVICE }}"
+          echo "Project: ${{ env.PROJECT_ID }}"
+          echo "Image: $IMAGE_NAME"
+          echo "Image Tag: ${{ inputs.image_tag }}"
+          echo "Secrets File: ${{ env.SECRETS_FILE }}"
+          echo "==========================================="
+
+          # New-flow-only flags. Empty when WIF_PROVIDER is unset, so the old flow
+          # deploys exactly as before.
+          #
+          # --service-account: run as the dedicated runtime SA instead of the project
+          #   default compute SA, which carries project Editor by default.
+          #
+          # --add-cloudsql-instances: mounts the Cloud SQL Auth socket at
+          #   /cloudsql/<SQL_INSTANCE>, which MYBITLY_DATABASE_URL points at via Prisma's
+          #   ?host= parameter. Required because the pre-breach service carried its
+          #   Cloud SQL wiring as service-level config that `gcloud run deploy`
+          #   silently preserved; recreating the service reset it to defaults, so it
+          #   now has to be declared here. Uses cloudsql.instances.connect from the
+          #   runtime SA's loop_cloudsql_connect role.
+          WIF_FLAGS=""
+          if [ -n "${{ vars.WIF_PROVIDER }}" ]; then
+            WIF_FLAGS="--service-account=${{ vars.RUNTIME_SERVICE_ACCOUNT }}"
+            WIF_FLAGS="$WIF_FLAGS --add-cloudsql-instances=${{ vars.SQL_INSTANCE }}"
+          fi
+
+          # --- Network + invoker posture (DEV only) ---
+          # Declares the DEV network/security config in CD so a service recreation can't
+          # silently reset it to defaults (same failure mode as the Cloud SQL note above).
+          # DEV is fronted by the Kong gateway, so it drops
+          # Cloud Run IAM and accepts traffic only via the external LB / VPC — not the bare
+          # run.app URL (MyBitLy has no app-level auth once IAM is off). all-traffic egress needs
+          # Cloud NAT on the VPC so outbound calls to third parties still exit. Any async
+          # callback into MyBitLy (Cloud Tasks, provider webhooks) must therefore be addressed to
+          # the LB URL — a direct run.app callback would be blocked by this ingress.
+          # QA/PROD keep IAM (callers hit MyBitLy directly on run.app with an OIDC token) and
+          # their own network config — declare those separately once their live state is confirmed.
+          DEV_NETWORK_FLAGS=""
+          if [ "${{ inputs.environment }}" = "DEV" ]; then
+            DEV_NETWORK_FLAGS="--allow-unauthenticated"
+            DEV_NETWORK_FLAGS="$DEV_NETWORK_FLAGS --ingress=internal-and-cloud-load-balancing"
+            DEV_NETWORK_FLAGS="$DEV_NETWORK_FLAGS --vpc-connector=connect-cf-to-sql --vpc-egress=all-traffic"
+          fi
+
+          gcloud config set project ${{ env.PROJECT_ID }}
+          gcloud run deploy ${{ env.SERVICE }} \
+            --image $IMAGE_NAME \
+            --platform managed \
+            --region ${{ env.REGION }} \
+            $WIF_FLAGS \
+            $DEV_NETWORK_FLAGS \
+            --env-vars-file ${{ env.ENV_FILE }} \
+            --set-secrets="${{ steps.build-secrets.outputs.secrets_list }}" \
+            --memory 1Gi \
+            --cpu 2 \
+            --min-instances 1 \
+            --timeout=1600s
+
+      - name: Bind team tag to Cloud Run service (IAM access-control)
+        if: ${{ vars.WIF_PROVIDER != '' }}
+        # Binds the org tag YOUR_ORG_ID/team/YOUR_TEAM to the service. This is the
+        # tag that gates the tag-based IAM access model — a plain --labels value does
+        # NOT. Cloud Run has no inline --tags at deploy time, so it's a separate,
+        # idempotent post-deploy call (the service must exist before it can be tagged).
+        # Requires loop_tag_binder, which is unconditional on the CI SA.
+        run: |
+          set -euo pipefail
+          RESOURCE="//run.googleapis.com/projects/${{ env.PROJECT_ID }}/locations/${{ env.REGION }}/services/${{ env.SERVICE }}"
+          TAG_VALUE="YOUR_ORG_ID/team/YOUR_TEAM"
+          # List using tagValueNamespacedName so the value is the namespaced form that
+          # --tag-value uses. `value(tagValue)` returns the numeric tagValues/<id> form
+          # instead, which never matches and makes the check always fall through to
+          # create → ALREADY_EXISTS on an already-bound service.
+          EXISTING=$(gcloud resource-manager tags bindings list \
+            --parent="$RESOURCE" --location="${{ env.REGION }}" \
+            --format="value(tagValueNamespacedName)" 2>/dev/null || true)
+          if echo "$EXISTING" | grep -qx "$TAG_VALUE"; then
+            echo "Tag $TAG_VALUE already bound to $RESOURCE — skipping."
+          else
+            echo "Binding $TAG_VALUE to $RESOURCE"
+            if ! OUT=$(gcloud resource-manager tags bindings create \
+                --tag-value="$TAG_VALUE" --parent="$RESOURCE" \
+                --location="${{ env.REGION }}" --quiet 2>&1); then
+              if echo "$OUT" | grep -q "ALREADY_EXISTS"; then
+                echo "Tag $TAG_VALUE already bound to $RESOURCE — reusing existing binding."
+              else
+                echo "$OUT" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+      - name: Deployment successful
+        run: |
+          echo "✅ Successfully deployed to ${{ inputs.environment }} environment"
+          echo "Service: ${{ env.SERVICE }}"
+          echo "Project: ${{ env.PROJECT_ID }}"
+          echo "Image Tag: ${{ inputs.image_tag }}"

@@ -1,0 +1,67 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "MyBitLy API",
+    "description": "API endpoints for MyBitLy",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3000",
+      "description": "Local server"
+    }
+  ],
+  "components": {
+    "parameters": {
+      "UserIdHeader": {
+        "in": "header",
+        "name": "userId",
+        "schema": { "type": "string" },
+        "required": false,
+        "description": "Acting user ID"
+      }
+    },
+    "schemas": {
+      "SuccessResponse": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string" },
+          "name": { "type": "string", "example": "SuccessResponse" },
+          "status": { "type": "integer", "example": 200 },
+          "data": { "type": "object", "nullable": true }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string" },
+          "status": { "type": "integer", "example": 500 },
+          "error": { "nullable": true },
+          "data": { "nullable": true }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/v1/": {
+      "get": {
+        "summary": "Health check",
+        "description": "Returns a plain-text liveness string for the service.",
+        "tags": ["Health"],
+        "responses": {
+          "200": {
+            "description": "Service is up",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "example": "MyBitLy Service is up and running!"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

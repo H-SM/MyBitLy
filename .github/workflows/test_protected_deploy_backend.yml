@@ -1,0 +1,170 @@
+name: Deploy Backend to Prod
+run-name: Deploy Backend (${{ github.event.inputs.deploy_env }})
+concurrency: ${{ github.event.inputs.deploy_env }}
+
+on:
+  # Manual deployment - choose any environment
+  workflow_dispatch:
+    inputs:
+      deploy_env:
+        type: choice
+        description: Select Environment
+        options:
+          - DEV
+          - QA
+          - PROD
+      image_tag:
+        type: string
+        description: 'Image tag (leave empty for "latest", or enter commit SHA to rollback)'
+        required: false
+        default: 'latest'
+      run_migrations:
+        type: boolean
+        description: 'Run database migrations before deployment'
+        required: false
+        default: true
+      skip_build:
+        type: boolean
+        description: 'Skip building new image (use with image_tag to deploy existing image)'
+        required: false
+        default: false
+
+env:
+  HUSKY: 0
+  DEPLOY_ENV: ${{ github.event.inputs.deploy_env }}
+
+# A reusable-workflow call inherits its caller's permission ceiling, so without
+# id-token here the nested build/deploy jobs are capped at id-token: none and WIF
+# auth fails with no useful error.
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  check-test-status:
+    name: Check DEV Test Status
+    runs-on: ubuntu-latest
+    if: ${{ github.event.inputs.deploy_env == 'PROD' || github.event.inputs.deploy_env == 'QA' }}
+
+    steps:
+      - name: Check Latest Test Results from loop-be-automation
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PAT }}
+          script: |
+            console.log('🔍 Checking latest API test results from the automation repo...');
+            console.log('   Target repository: H-SM/MyBitLy');
+            console.log('');
+
+            // Get the latest workflow runs for the automation test suite
+            const { data: workflowRuns } = await github.rest.actions.listWorkflowRuns({
+              owner: 'YOUR_GH_ORG',
+              repo: 'YOUR_AUTOMATION_REPO',
+              workflow_id: 'YOUR_TEST_SUITE_WORKFLOW.yml',
+              per_page: 20,
+              status: 'completed'
+            });
+
+            if (workflowRuns.total_count === 0) {
+              core.setFailed('❌ No test runs found in loop-be-automation. Cannot verify test status.');
+              return;
+            }
+
+            console.log(`📊 Found ${workflowRuns.workflow_runs.length} completed test runs`);
+            console.log('');
+
+            // Find the most recent test run triggered from mybitly
+            // The run name includes the source repo: "Running Flex Backend API Tests (Triggered from H-SM/MyBitLy)"
+            const mybitlyRuns = workflowRuns.workflow_runs.filter(run => {
+              const isDispatch = run.event === 'repository_dispatch';
+              const isFromMyBitLy = run.display_title && run.display_title.includes('H-SM/MyBitLy');
+
+              if (isDispatch && isFromMyBitLy) {
+                console.log(`✓ Found mybitly test run: ${run.id} (${run.created_at})`);
+              }
+
+              return isDispatch && isFromMyBitLy;
+            });
+
+            if (mybitlyRuns.length === 0) {
+              const targetEnv = '${{ github.event.inputs.deploy_env }}';
+              console.log('⚠️ No test runs found for mybitly in the last 20 runs.');
+              console.log('');
+              console.log('Recent runs:');
+              workflowRuns.workflow_runs.slice(0, 5).forEach(run => {
+                console.log(`  - ${run.display_title} (${run.event}) - ${run.conclusion}`);
+              });
+              core.setFailed(`❌ Cannot find recent test results for mybitly. Please ensure tests have run on DEV before deploying to ${targetEnv}.`);
+              return;
+            }
+
+            const latestRun = mybitlyRuns[0];
+
+            console.log('');
+            console.log(`📊 Latest mybitly test run details:`);
+            console.log(`   - Run ID: ${latestRun.id}`);
+            console.log(`   - Run Number: ${latestRun.run_number}`);
+            console.log(`   - Status: ${latestRun.status}`);
+            console.log(`   - Conclusion: ${latestRun.conclusion}`);
+            console.log(`   - Created: ${latestRun.created_at}`);
+            console.log(`   - URL: ${latestRun.html_url}`);
+            console.log('');
+
+            // Check if tests passed
+            const targetEnv = '${{ github.event.inputs.deploy_env }}';
+
+            if (latestRun.conclusion === 'success') {
+              console.log(`✅ Latest DEV tests PASSED! Deployment to ${targetEnv} is allowed.`);
+              core.notice(`✅ DEV tests passed (Run #${latestRun.run_number}). Proceeding with ${targetEnv} deployment.`);
+              core.summary
+                .addHeading('✅ Test Status Check: PASSED')
+                .addRaw(`Latest test run for mybitly completed successfully.`)
+                .addBreak()
+                .addRaw(`Deploying to: **${targetEnv}**`)
+                .addBreak()
+                .addLink('View Test Report', `https://YOUR_GH_ORG.github.io/YOUR_AUTOMATION_REPO/triggered/run-${latestRun.run_number}/APIExecutionReport.html`)
+                .addBreak()
+                .addLink('View Workflow Run', latestRun.html_url)
+                .write();
+            } else if (latestRun.conclusion === 'failure') {
+              core.summary
+                .addHeading('❌ Test Status Check: FAILED')
+                .addRaw(`Latest test run for mybitly failed. Deployment to ${targetEnv} is BLOCKED.`)
+                .addBreak()
+                .addLink('View Test Report', `https://YOUR_GH_ORG.github.io/YOUR_AUTOMATION_REPO/triggered/run-${latestRun.run_number}/APIExecutionReport.html`)
+                .addBreak()
+                .addLink('View Workflow Run', latestRun.html_url)
+                .addBreak()
+                .addRaw(`<strong>Action Required:</strong> Fix the failing tests before deploying to ${targetEnv}.`)
+                .write();
+              core.setFailed(`❌ Latest DEV tests FAILED! Cannot deploy to ${targetEnv}.\n\nTest Report: https://YOUR_GH_ORG.github.io/YOUR_AUTOMATION_REPO/triggered/run-${latestRun.run_number}/APIExecutionReport.html\nWorkflow Run: ${latestRun.html_url}\n\nPlease fix the failing tests before deploying to ${targetEnv}.`);
+            } else {
+              core.summary
+                .addHeading('⚠️ Test Status Check: INCONCLUSIVE')
+                .addRaw(`Latest test run has unexpected conclusion: ${latestRun.conclusion}`)
+                .addBreak()
+                .addLink('View Workflow Run', latestRun.html_url)
+                .write();
+              core.setFailed(`⚠️ Latest test run has unexpected conclusion: ${latestRun.conclusion}\n\nWorkflow Run: ${latestRun.html_url}\n\nPlease investigate before deploying to ${targetEnv}.`);
+            }
+
+  build:
+    name: Build Docker Image
+    needs: [check-test-status]
+    if: ${{ always() && !cancelled() && (github.event.inputs.deploy_env == 'DEV' || (needs.check-test-status.result == 'success')) && !inputs.skip_build }}
+    uses: ./.github/workflows/ci_build_push.yml
+    with:
+      environment: ${{ inputs.deploy_env }}
+      # Defaults to 'latest' if not provided
+    secrets: inherit
+
+  deploy:
+    name: Deploy to Cloud Run
+    needs: [check-test-status, build]
+    if: ${{ always() && !cancelled() && (github.event.inputs.deploy_env == 'DEV' || (needs.check-test-status.result == 'success')) && !failure() }}
+    uses: ./.github/workflows/cd_deploy.yml
+    with:
+      environment: ${{ inputs.deploy_env }}
+      image_tag: ${{ inputs.image_tag }}  # Defaults to 'latest'
+      run_migrations: ${{ inputs.run_migrations }}
+    secrets: inherit
