@@ -17,12 +17,19 @@ Docker (local) · Vercel serverless functions
 ## Getting started
 
 ```bash
-nvm use                 # v22.14.0 (.nvmrc)
+nvm use                 # v24.24.0 (.nvmrc)
 yarn install
 cp .env.example .env    # then fill it in
 yarn db:generate
 yarn dev                # ts-node-dev, debugger on :8181
 ```
+
+**Node 24.12.0 or newer is required**, and `package.json` enforces it through
+`engines`. The floor is not arbitrary: `firebase-admin` pulls in `@firebase/util`,
+`@firebase/component`, `@firebase/database` and `@firebase/database-compat`, all
+of which declare `node >=24.12.0`, so yarn refuses to install on anything older.
+`.nvmrc`, the `engines` field, the CI/CD workflows (via `node-version-file`) and
+the `nodejs24.x` runtime in `scripts/build-vercel.mjs` all have to move together.
 
 ### Required environment
 
@@ -183,7 +190,7 @@ Two things the script does that are worth knowing about:
   inside a try/catch, so its absence is safe rather than merely convenient.
 - **It prunes Prisma's query engines.** `prisma generate` emits one binary per
   target in `prisma/schema.prisma` at ~15–20 MB each; only
-  `rhel-openssl-3.0.x` can run on Vercel's `nodejs22.x` runtime, so the rest are
+  `rhel-openssl-3.0.x` can run on Vercel's `nodejs24.x` runtime, so the rest are
   deleted. The script hard-fails if that target is missing from the schema.
 
 The script prints the function size and refuses to continue past Vercel's 250 MB

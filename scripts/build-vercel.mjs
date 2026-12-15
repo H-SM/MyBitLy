@@ -167,7 +167,11 @@ const build = () => {
     path.join(FUNC_DIR, '.vc-config.json'),
     `${JSON.stringify(
       {
-        runtime: 'nodejs22.x',
+        // Must stay in step with .nvmrc and package.json engines: several
+        // @firebase/* packages that firebase-admin depends on declare
+        // node >=24.12.0, so a nodejs22.x function would run code built
+        // against a runtime its own dependencies refuse.
+        runtime: 'nodejs24.x',
         handler: 'index.js',
         launcherType: 'Nodejs',
         // Vercel's Node launcher hands the export a raw (req, res) pair, which

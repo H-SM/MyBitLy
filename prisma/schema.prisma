@@ -8,7 +8,7 @@ generator client {
   provider      = "prisma-client-js"
   // native            - whatever the developer's machine is
   // linux-musl*        - the node:24-alpine image used by the Dockerfile
-  // rhel-openssl-3.0.x - Vercel's nodejs22.x serverless runtime (Amazon Linux 2023).
+  // rhel-openssl-3.0.x - Vercel's nodejs24.x serverless runtime (Amazon Linux 2023).
   //                      scripts/build-vercel.mjs hard-fails if this engine is
   //                      missing, since the deployed function cannot query without it.
   binaryTargets = ["native", "linux-musl", "linux-musl-arm64-openssl-1.1.x", "rhel-openssl-3.0.x"]
