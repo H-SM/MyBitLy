@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  # Husky's install hook has nothing to do in CI and fails on a bare checkout.
+  HUSKY: 0
+
+jobs:
+  verify:
+    name: Typecheck, lint and test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: yarn
+
+      # The yarn equivalent of `npm ci`: installs exactly what yarn.lock
+      # pins and fails if package.json has drifted from it.
+      - run: yarn install --frozen-lockfile
+
+      # Nothing below touches a database, but Prisma's generated client has to
+      # exist before tsc can resolve `@prisma/client`.
+      - run: yarn db:generate
+
+      - run: yarn typecheck
+
+      - run: yarn lint-check:quiet
+
+      # Tests never touch the network or a live database - there is no
+      # DATABASE_URL in this job, so anything that reaches for one is a test
+      # that needs mocking rather than a secret that needs adding.
+      - run: yarn test

@@ -2,6 +2,7 @@ node_modules
 dist
 coverage
 .env
+.vercel
 *.mmdb
 .DS_Store
 */.DS_Store

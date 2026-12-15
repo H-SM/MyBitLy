@@ -15,7 +15,12 @@ class Config {
 
   constructor() {
     this.NODE_ENV = this.getRequiredEnvVar('NODE_ENV');
-    this.PROJECT_ID = this.getRequiredEnvVar('PROJECT_ID');
+    // Optional since the service deploys to Vercel rather than GCP: there is no
+    // project to address, and runtime config arrives as Vercel environment
+    // variables instead of through Secret Manager. Still read when it is set, so
+    // the container-on-GCP path keeps Cloud Logging and firebase-admin pointed
+    // at the right project.
+    this.PROJECT_ID = this.getOptionalEnvVar('PROJECT_ID');
   }
 
   private getRequiredEnvVar(name: string): string {

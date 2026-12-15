@@ -42,14 +42,19 @@ const requstTracing = async (req: Request, res: Response, next: NextFunction): P
     try {
       decodedAuthBearerToken = authBearerToken ? jwtDecode(authBearerToken) : null;
 
-      clsRequestTracingNS.set(TRACE_CONSTANTS.REQUEST_CONTEXT.USER_LOOP_ID, decodedAuthBearerToken.loopId);
+      // Decoded, not verified - this is for log correlation only. `authHandler`
+      // is what actually verifies the token, and it resolves the same subject as
+      // `uid`; Firebase ID tokens carry it as both `user_id` and `sub`.
+      clsRequestTracingNS.set(
+        TRACE_CONSTANTS.REQUEST_CONTEXT.USER_ID,
+        decodedAuthBearerToken.user_id ?? decodedAuthBearerToken.sub
+      );
 
       /* 
       // TODO: remove after integrating sentry
       setUser({
         id: decodedAuthBearerToken.user_id,
         email: decodedAuthBearerToken.email,
-        loopId: decodedAuthBearerToken.loopId,
         username: decodedAuthBearerToken.name,
       });
       */

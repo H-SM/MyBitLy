@@ -17,6 +17,6 @@ export const TRACE_CONSTANTS = {
     TRACE_ID: 'traceId',
     PARENT_ID: 'parentId',
     SPAN_ID: 'spanId',
-    USER_LOOP_ID: 'userLoopId',
+    USER_ID: 'userId',
   },
 };

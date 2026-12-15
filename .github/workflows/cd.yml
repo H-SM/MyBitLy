@@ -1,0 +1,88 @@
+name: CD
+
+on:
+  # Fires when CI completes. The job below only proceeds if that run passed.
+  workflow_run:
+    workflows: ['CI']
+    types: [completed]
+    branches: [main]
+  # Lets you deploy by hand from the Actions tab - useful for the very first
+  # deploy, before any CI run has completed on main, and for redeploying a
+  # commit without pushing an empty change.
+  workflow_dispatch:
+    inputs:
+      run_migrations:
+        type: boolean
+        description: 'Apply pending Prisma migrations before deploying'
+        required: false
+        default: true
+
+# One production deploy at a time; a later one waits rather than racing. Matters
+# more here than for a stateless service: two concurrent `prisma migrate deploy`
+# runs against the same database would contend over the migrations table.
+concurrency:
+  group: cd-production
+  cancel-in-progress: false
+
+env:
+  HUSKY: 0
+
+jobs:
+  deploy:
+    name: Deploy to Vercel (production)
+    runs-on: ubuntu-latest
+
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.url }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: yarn
+
+      - run: yarn install --frozen-lockfile
+
+      # Migrations run before the new code is live, so the deployed function
+      # never queries a schema that has not been applied yet. Skipped with a
+      # notice rather than failing when DATABASE_URL is unset, so the pipeline
+      # works end to end before the database secret exists.
+      - name: Apply database migrations
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_migrations }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::notice::DATABASE_URL is not set - skipping migrations."
+            exit 0
+          fi
+          yarn migrate:deploy
+
+      # Build the prebuilt Vercel artifact. Called as two steps rather than
+      # `yarn build:vercel` so a failure points at the compile or the packaging
+      # rather than at one combined script.
+      - name: Compile TypeScript
+        run: yarn build
+
+      - name: Assemble Vercel output (Build Output API v3)
+        run: node scripts/build-vercel.mjs
+
+      - name: Deploy to production
+        id: deploy
+        run: |
+          url=$(npx vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN" --yes)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployed to production: $url"
+        env:
+          # Set these three as repository secrets - see the deployment section
+          # of the README.
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}

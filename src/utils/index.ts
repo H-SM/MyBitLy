@@ -110,7 +110,14 @@ export const getNodeEnv = () => {
   return process.env.NODE_ENV || ENVIRONMENT.LOCAL;
 };
 
-export const createLoopId = (prefix = 'LPU'): string => {
+/**
+ * Short, human-quotable public id: `<PREFIX>-A1B2C3`.
+ *
+ * Six characters of a 36-symbol alphabet, so ~2.2 billion values per prefix -
+ * fine for ids a person reads out, not a substitute for a UUID on anything
+ * high-volume or guess-sensitive.
+ */
+export const createPrefixedId = (prefix = 'MBL'): string => {
   const nanoId6 = customAlphabet('1234567890abcdefghijklmnopqrstuvwxyz', 6);
   return `${prefix}-${nanoId6().toLocaleUpperCase()}`;
 };

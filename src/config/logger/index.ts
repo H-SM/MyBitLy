@@ -1,4 +1,3 @@
-import { LoggingWinston } from '@google-cloud/logging-winston';
 import cls from 'cls-hooked';
 import winston, { format, transports } from 'winston';
 
@@ -28,17 +27,55 @@ const logFormatJsonPrettyPrint = () =>
     format.prettyPrint()
   );
 
-const winstonLogger = () => {
+/**
+ * Cloud Logging transport, loaded lazily on purpose.
+ *
+ * `@google-cloud/logging-winston` pulls google-gax and the GRPC stack in, which
+ * scripts/build-vercel.mjs leaves out of the serverless bundle. A top-level
+ * import would therefore throw at module load on Vercel, before a single
+ * request is served - so it is required here, inside the branch that uses it,
+ * and a failed require falls back to the console transport instead of crashing.
+ */
+const cloudLoggingTransport = () => {
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { LoggingWinston } = require('@google-cloud/logging-winston');
+    return new LoggingWinston({
+      projectId: process.env.PROJECT_ID,
+      redirectToStdout: true,
+      prefix: getNodeEnv(),
+    });
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Picks the transport for where the process actually runs.
+ *
+ * Console on a developer machine, and on Vercel too: the serverless runtime
+ * collects stdout itself, there is no GCP project to log into and no ADC to
+ * authenticate with. Cloud Logging is used only when a PROJECT_ID is configured
+ * off-Vercel, i.e. the container-on-GCP path the Dockerfile still serves.
+ */
+const resolveTransports = () => {
   const loggingConsoleTransport = new transports.Console({ level: 'debug' });
-  const loggingWinstonTransport = new LoggingWinston({
-    projectId: process.env.PROJECT_ID,
-    redirectToStdout: true,
-    prefix: getNodeEnv(),
-  });
+
+  const isLocal = getNodeEnv() === ENVIRONMENT.LOCAL;
+  const isServerless = Boolean(process.env.VERCEL);
+
+  if (isLocal || isServerless || !process.env.PROJECT_ID) {
+    return [loggingConsoleTransport];
+  }
+
+  return [cloudLoggingTransport() ?? loggingConsoleTransport];
+};
+
+const winstonLogger = () => {
   return winston.createLogger({
     level: 'info',
     format: logFormatJsonPrettyPrint(),
-    transports: getNodeEnv() === ENVIRONMENT.LOCAL ? [loggingConsoleTransport] : [loggingWinstonTransport],
+    transports: resolveTransports(),
     handleExceptions: false,
   });
 };
