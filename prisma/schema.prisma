@@ -19,20 +19,16 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// SCAFFOLD ONLY — this is the single model the base project ships with, and it
-// carries no domain meaning. `prisma generate` hard-errors on a schema with zero
-// models ("You don't have any models defined in your schema.prisma"), which would
-// break `yarn build`, `yarn dev` and every CI build, so the scaffold needs one.
+// The whole domain: a short code pointing at a long URL.
 //
-// A simple key/value table for service-level bookkeeping (bootstrap markers,
-// one-off flags). Drop it, or replace it with the first real model, once domain
-// models land — and generate the migration for that with:
-//   npx prisma migrate dev --name <migration_name>
-model ServiceMeta {
-  key       String   @id @db.VarChar(100)
-  value     Json?
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+// `shortCode` is the primary key, which is the index every redirect rides on.
+// Postgres backs a primary key with a B-tree, so `GET /{code}` is a handful of
+// page reads rather than a scan over the table.
+model Url {
+  shortCode String    @id @map("short_code") @db.VarChar(32)
+  longUrl   String    @map("long_url") @db.VarChar(2048)
+  expiresAt DateTime? @map("expires_at")
+  createdAt DateTime  @default(now()) @map("created_at")
 
-  @@map("service_meta")
+  @@map("urls")
 }

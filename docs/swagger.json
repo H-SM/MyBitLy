@@ -16,7 +16,9 @@
       "UserIdHeader": {
         "in": "header",
         "name": "userId",
-        "schema": { "type": "string" },
+        "schema": {
+          "type": "string"
+        },
         "required": false,
         "description": "Acting user ID"
       }
@@ -25,19 +27,60 @@
       "SuccessResponse": {
         "type": "object",
         "properties": {
-          "message": { "type": "string" },
-          "name": { "type": "string", "example": "SuccessResponse" },
-          "status": { "type": "integer", "example": 200 },
-          "data": { "type": "object", "nullable": true }
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "example": "SuccessResponse"
+          },
+          "status": {
+            "type": "integer",
+            "example": 200
+          },
+          "data": {
+            "type": "object",
+            "nullable": true
+          }
         }
       },
       "ErrorResponse": {
         "type": "object",
         "properties": {
-          "message": { "type": "string" },
-          "status": { "type": "integer", "example": 500 },
-          "error": { "nullable": true },
-          "data": { "nullable": true }
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "example": 500
+          },
+          "error": {
+            "nullable": true
+          },
+          "data": {
+            "nullable": true
+          }
+        }
+      },
+      "CreateUrlRequest": {
+        "type": "object",
+        "required": ["longUrl"],
+        "properties": {
+          "longUrl": {
+            "type": "string",
+            "maxLength": 2048,
+            "example": "https://www.example.com/some/very/long/url"
+          },
+          "customAlias": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{3,32}$",
+            "example": "my-launch"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2027-01-01T00:00:00Z"
+          }
         }
       }
     }
@@ -46,16 +89,156 @@
     "/v1/": {
       "get": {
         "summary": "Health check",
-        "description": "Returns a plain-text liveness string for the service.",
+        "description": "Returns the service name and the endpoints it exposes.",
         "tags": ["Health"],
         "responses": {
           "200": {
             "description": "Service is up",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string",
-                  "example": "MyBitLy Service is up and running!"
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/urls": {
+      "post": {
+        "summary": "Create a short URL",
+        "description": "Hashes the long URL into a six character base62 code, re-hashing if that code is already taken. The same long URL always returns the same code.",
+        "tags": ["URLs"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUrlRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Short URL created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/SuccessResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "shortUrl": {
+                              "type": "string",
+                              "example": "http://localhost:3000/aB3dE7"
+                            },
+                            "shortCode": {
+                              "type": "string",
+                              "example": "aB3dE7"
+                            },
+                            "longUrl": {
+                              "type": "string"
+                            },
+                            "expiresAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "nullable": true
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed, or the custom alias is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/{shortCode}": {
+      "get": {
+        "summary": "Follow a short URL",
+        "description": "Looks the code up by primary key and answers with a 302. It is a 302 rather than a 301 so every click reaches the server: a cached 301 reports no clicks and keeps redirecting past expiresAt.",
+        "tags": ["URLs"],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "shortCode",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{3,32}$"
+            },
+            "example": "aB3dE7"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to the long URL",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The long URL"
+              }
+            }
+          },
+          "404": {
+            "description": "No link exists for that code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The link existed and has expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }

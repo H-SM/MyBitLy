@@ -10,6 +10,7 @@ import requestIp from 'request-ip';
 import errorHandler from './middlewares/errorHandler.middleware';
 import notFoundHandler from './middlewares/notFoundHandler.middleware';
 import apiRouter from './routes';
+import redirectRouter from './routes/redirect';
 import requestDataTrimmer from './middlewares/requestDataTrimmer.middleware';
 import requestLogger from './middlewares/requestLogger.middleware';
 import requstTracing from './middlewares/requestTracing.middleware';
@@ -27,6 +28,10 @@ import swaggerDocument from '../docs/swagger.json';
 export const createApp = (): Express => {
   const app = express();
 
+  // Vercel and any reverse proxy front this, so the client IP the rate limiter
+  // keys on comes from x-forwarded-for rather than the socket.
+  app.set('trust proxy', 1);
+
   app.use(requestIp.mw());
 
   app.use(helmet());
@@ -41,6 +46,9 @@ export const createApp = (): Express => {
 
   app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
   app.use('/v1', apiRouter);
+  // Last route in the chain: it claims any single remaining path segment, so
+  // everything with a real home has to be mounted above it.
+  app.use('/', redirectRouter);
 
   // Order matters: both of these have to sit after every route, or an unmatched
   // path would fall through to Express's default handler instead of the Boom 404.

@@ -12,6 +12,10 @@ class ConfigError extends Error {
 class Config {
   readonly NODE_ENV: string;
   readonly PROJECT_ID: string;
+  readonly BASE_URL: string;
+  readonly RATE_LIMIT_WINDOW_MS: number;
+  readonly RATE_LIMIT_WRITE_MAX: number;
+  readonly RATE_LIMIT_READ_MAX: number;
 
   constructor() {
     this.NODE_ENV = this.getRequiredEnvVar('NODE_ENV');
@@ -21,6 +25,12 @@ class Config {
     // the container-on-GCP path keeps Cloud Logging and firebase-admin pointed
     // at the right project.
     this.PROJECT_ID = this.getOptionalEnvVar('PROJECT_ID');
+    // Prefixed onto every short code that goes back to a caller, so it has to be
+    // the domain the links are served from rather than wherever the API lives.
+    this.BASE_URL = (this.getOptionalEnvVar('BASE_URL') || 'http://localhost:3000').replace(/\/+$/, '');
+    this.RATE_LIMIT_WINDOW_MS = this.getNumberEnvVar('RATE_LIMIT_WINDOW_MS', 60_000);
+    this.RATE_LIMIT_WRITE_MAX = this.getNumberEnvVar('RATE_LIMIT_WRITE_MAX', 20);
+    this.RATE_LIMIT_READ_MAX = this.getNumberEnvVar('RATE_LIMIT_READ_MAX', 300);
   }
 
   private getRequiredEnvVar(name: string): string {
@@ -38,6 +48,11 @@ class Config {
 
   private getOptionalEnvVar(name: string): string {
     return process.env[name] || '';
+  }
+
+  private getNumberEnvVar(name: string, fallback: number): number {
+    const value = Number(process.env[name]);
+    return Number.isFinite(value) && value > 0 ? value : fallback;
   }
 }
 
